@@ -1,0 +1,135 @@
+
+---
+- name: Validate DC vCenter Connectivity and Authentication
+  hosts: localhostn
+  connection: local
+  gather_facts: false
+
+  tasks:
+
+    # Validate credential variables
+
+    - name: Validate vCenter Credential Variables
+      ansible.builtin.assert:
+        that:
+          - vcenter_host is defined
+          - vcenter_host | length > 0
+          - vcenter_username is defined
+          - vcenter_username | length > 0
+          - vcenter_password is defined
+          - vcenter_password | length > 0
+        fail_msg: >-
+          vCenter credential variables are missing.
+          Attach the DC vCenter credential to the Job Template.
+      no_log: true
+
+    # Validate TCP connectivity
+
+    - name: Validate TCP Connectivity
+      block:
+
+        - name: Test TCP Connectivity to vCenter API
+          ansible.builtin.wait_for:
+            host: "{{ vcenter_host }}"
+            port: "{{ vcenter_port | default(443) | int }}"
+            state: started
+            timeout: 15
+            connect_timeout: 5
+          register: vcenter_port_check
+
+        - name: Display TCP Connectivity Success
+          ansible.builtin.debug:
+            msg: "DC vCenter TCP connectivity: SUCCESS"
+
+      rescue:
+
+        - name: Stop Playbook Due to TCP Connectivity Failure
+          ansible.builtin.fail:
+            msg:
+              - "DC vCenter validation: FAILED"
+              - "vCenter: {{ vcenter_host }}"
+              - "TCP connectivity: FAILED"
+              - "Authentication: NOT EXECUTED"
+              - "Error: {{ ansible_failed_result.msg | default('Connection failed') }}"
+              - "DR automation workflow stopped."
+
+    # Validate authentication
+
+    - name: Validate vCenter Authentication
+      block:
+
+        - name: Authenticate to vCenter REST API
+          ansible.builtin.uri:
+            url: "https://{{ vcenter_host }}:{{ vcenter_port | default(443) }}/api/session"
+            method: POST
+            user: "{{ vcenter_username }}"
+            password: "{{ vcenter_password }}"
+            force_basic_auth: true
+            validate_certs: "{{ validate_certs | default(true) | bool }}"
+            status_code:
+              - 200
+              - 201
+            return_content: true
+            timeout: 30
+          register: vcenter_session
+          no_log: true
+
+        - name: Validate Session Token
+          ansible.builtin.assert:
+            that:
+              - vcenter_session.json is defined
+              - vcenter_session.json is string
+              - vcenter_session.json | length > 0
+          no_log: true
+
+        - name: Display Authentication Success
+          ansible.builtin.debug:
+            msg: "DC vCenter authentication: SUCCESS"
+
+      rescue:
+
+        - name: Stop Playbook Due to Authentication Failure
+          ansible.builtin.fail:
+            msg:
+              - "DC vCenter validation: FAILED"
+              - "vCenter: {{ vcenter_host }}"
+              - "TCP connectivity: SUCCESS"
+              - "Authentication: FAILED"
+              - "HTTP status: {{ vcenter_session.status | default('Unavailable') }}"
+              - "Check vCenter credentials, permissions, TLS certificate and API availability."
+              - "DR automation workflow stopped."
+
+      always:
+
+        - name: Delete Temporary vCenter API Session
+          ansible.builtin.uri:
+            url: "https://{{ vcenter_host }}:{{ vcenter_port | default(443) }}/api/session"
+            method: DELETE
+            headers:
+              vmware-api-session-id: "{{ vcenter_session.json }}"
+            validate_certs: "{{ validate_certs | default(true) | bool }}"
+            status_code:
+              - 200
+              - 204
+          when:
+            - vcenter_session is defined
+            - vcenter_session.json is defined
+            - vcenter_session.json is string
+            - vcenter_session.json | length > 0
+            - vcenter_session.status | default(0) | int in [200, 201]
+          no_log: true
+
+    # Display final validation results
+
+    - name: Display Final Validation Summary
+      ansible.builtin.debug:
+        msg:
+          - "========================================"
+          - "DC vCenter Connectivity Validation"
+          - "========================================"
+          - "vCenter: {{ vcenter_host }}"
+          - "TCP connectivity: SUCCESS"
+          - "Authentication: SUCCESS"
+          - "Overall validation: SUCCESS"
+          - "Ready for the next DR automation stage."
+          - "========================================"
