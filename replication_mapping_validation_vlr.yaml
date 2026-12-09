@@ -24,9 +24,9 @@
               - vlr_host is defined
               - vlr_host is string
               - vlr_host | trim | length > 0
-              - vlr_username is defined
-              - vlr_username is string
-              - vlr_username | trim | length > 0
+              - vcenter_username is defined
+              - vcenter_username is string
+              - vcenter_username | trim | length > 0
               - vlr_password is defined
               - vlr_password is string
               - vlr_password | length > 0
@@ -54,7 +54,7 @@
           ansible.builtin.uri:
             url: "{{ vr_api_url }}/session"
             method: POST
-            url_username: "{{ vlr_username }}"
+            url_username: "{{ vcenter_username }}"
             url_password: "{{ vlr_password }}"
             force_basic_auth: true
             status_code: 200
