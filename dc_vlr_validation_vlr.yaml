@@ -225,22 +225,27 @@
           register: vlr_registration
           no_log: true
 
+
         - name: Validate vCenter Registration
           ansible.builtin.assert:
             that:
               - vlr_registration.json is defined
-              - vlr_registration.json.site_name | default('') | length > 0
+              - vlr_registration.json is mapping
+              - vlr_registration.json.site_name | default('', true) | length > 0
               - vlr_registration.json.connection is defined
+              - vlr_registration.json.connection is mapping
               - >-
                 vlr_registration.json.connection.vc_instance_id
-                | default('') | length > 0
+                | default('', true) | length > 0
               - >-
-                (vlr_registration.json._meta | default({}))
-                .get('errors', []) | length == 0
+                (vlr_registration.json._meta | default({}, true))
+                .get('errors', []) | default([], true) | length == 0
             fail_msg: >-
               VLR appliance is not correctly registered
               or its registration configuration is incomplete.
-            success_msg: "VLR vCenter registration configuration: SUCCESS"
+            success_msg: >-
+              VLR vCenter registration configuration: SUCCESS
+
 
         - name: Record vCenter Registration Success
           ansible.builtin.set_fact:
