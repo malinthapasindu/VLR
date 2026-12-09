@@ -1,0 +1,96 @@
+---
+- name: Run all DC replication mapping quick tests
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    vr_api_url: "https://{{ vlr_host }}:{{ vlr_config_port | default(443) }}/api/rest/vr/v2"
+    mapping_status: FAILED
+    mapping_error: ''
+    cleanup_status: NOT REQUIRED
+  module_defaults:
+    ansible.builtin.uri:
+      validate_certs: "{{ validate_certs | default(false) | bool }}"
+      use_proxy: false
+      follow_redirects: none
+      return_content: true
+      timeout: 30
+  tasks:
+    - name: Execute replication mapping tests
+      block:
+        - name: Validate credential inputs
+          ansible.builtin.assert:
+            that:
+              - vlr_host | default('', true) | length > 0
+              - vlr_username | default('', true) | length > 0
+              - vlr_password | default('', true) | length > 0
+          no_log: true
+
+        - name: Check VLR TCP connectivity
+          ansible.builtin.wait_for:
+            host: "{{ vlr_host }}"
+            port: "{{ vlr_config_port | default(443) | int }}"
+            timeout: 15
+
+        - name: Login to vSphere Replication API
+          ansible.builtin.uri:
+            url: "{{ vr_api_url }}/session"
+            method: POST
+            url_username: "{{ vlr_username }}"
+            url_password: "{{ vlr_password }}"
+            force_basic_auth: true
+            status_code: 200
+          register: vr_login
+          no_log: true
+
+        - name: Validate session token
+          ansible.builtin.assert:
+            that:
+              - vr_login.json.session_id | default('', true) | length > 0
+          no_log: true
+
+        - name: Discover replication pairing
+          ansible.builtin.uri:
+            url: "{{ vr_api_url }}/pairings?limit=100"
+            headers:
+              x-dr-session: "{{ vr_login.json.session_id }}"
+            status_code: 200
+          register: vr_pairs
+          no_log: true
+
+        - name: Require exactly one pairing to avoid testing unintended sites
+          ansible.builtin.assert:
+            that:
+              - vr_pairs.json.list | default([], true) | length == 1
+              - (vr_pairs.json._meta | default({}, true)).get('total', 1) | default(1) | int == 1
+              - (vr_pairs.json._meta | default({}, true)).get('errors', []) | default([], true) | length == 0
+            fail_msg: Expected exactly one replication pairing.
+
+        - name: Select local replication server
+          ansible.builtin.set_fact:
+            vr_pair_id: "{{ vr_pairs.json.list[0].pairing_id }}"
+            vr_local_id: "{{ vr_pairs.json.list[0].local_vrms.id }}"
+
+        - name: Authenticate to remote site using same SSO credential
+          ansible.builtin.uri:
+            url: "{{ vr_api_url }}/pairings/{{ vr_pair_id | urlencode }}/remote-session"
+            method: POST
+            headers:
+              x-dr-session: "{{ vr_login.json.session_id }}"
+            url_username: "{{ vlr_username }}"
+            url_password: "{{ vlr_password }}"
+            force_basic_auth: true
+            status_code: 204
+          no_log: true
+
+        - name: Discover existing replication mappings
+          ansible.builtin.uri:
+            url: "{{ vr_api_url }}/pairings/{{ vr_pair_id | urlencode }}/vrs/{{ vr_local_id | urlencode }}/replication-mappings?limit=100"
+            headers:
+              x-dr-session: "{{ vr_login.json.session_id }}"
+            status_code: 200
+          register: mappings_before
+          no_log: true
+
+        - name: Require complete nonempty mapping inventory
+          ansible.builtin.assert:
