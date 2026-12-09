@@ -23,7 +23,7 @@
         that:
           - vlr_host is defined
           - vlr_host | trim | length > 0
-          - vcenter_usernameis defined
+          - vcenter_username is defined
           - vcenter_username | trim | length > 0
           - vlr_password is defined
           - vlr_password | length > 0
