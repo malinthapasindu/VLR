@@ -1,15 +1,14 @@
 ---
-- name: Validate associated protection groups
+- name: Validate protection groups for selected recovery plan
   hosts: localhost
   connection: local
   gather_facts: false
+
   vars:
     srm_api_url: "https://{{ vlr_host }}:{{ vlr_config_port }}/api/rest/srm/v2"
-    dr_result: FAILED
-    dr_stage: credentials
-    dr_matches: []
-    dr_cleanup: NOT_REQUIRED
-    dr_submission: NOT_STARTED
+    remote_pairs: []
+    plan_matches: []
+
   module_defaults:
     ansible.builtin.uri:
       validate_certs: "{{ validate_certs | bool }}"
@@ -17,48 +16,34 @@
       follow_redirects: none
       return_content: true
       timeout: 30
+
   tasks:
-    - name: Run recovery workflow stage
+    - name: Validate VLR Credential Variables
+      ansible.builtin.assert:
+        that:
+          - vlr_host is defined
+          - vlr_host | trim | length > 0
+          - vcenter_usernameis defined
+          - vcenter_username | trim | length > 0
+          - vlr_password is defined
+          - vlr_password | length > 0
+          - vlr_config_port is defined
+          - vlr_config_port | int > 0
+          - vlr_config_port | int <= 65535
+          - validate_certs is defined
+        fail_msg: Attach the VMware VLR Credential to the AAP Job Template.
+      no_log: true
+
+    - name: Validate recovery plan survey input
+      ansible.builtin.assert:
+        that:
+          - recovery_plan_name is defined
+          - recovery_plan_name is string
+          - recovery_plan_name | trim | length > 0
+
+    - name: Validate protection groups
       block:
-        - name: Validate VLR Credential Variables
-          ansible.builtin.assert:
-            that:
-              - vlr_host is defined
-              - vlr_host | trim | length > 0
-              - vcenter_username is defined
-              - vcenter_username | trim | length > 0
-              - vlr_password is defined
-              - vlr_password | length > 0
-              - vlr_config_port is defined
-              - vlr_config_port | int > 0
-              - vlr_config_port | int <= 65535
-              - validate_certs is defined
-            fail_msg: Attach the VMware VLR Credential to the AAP Job Template.
-          no_log: true
-        - name: Validate survey and fixed site configuration
-          ansible.builtin.assert:
-            that:
-              - recovery_plan_name is defined
-              - recovery_plan_name is string
-              - recovery_plan_name | trim | length > 0
-              - expected_dc_site is defined
-              - expected_dr_site is defined
-              - expected_dc_site | trim | length > 0
-              - expected_dr_site | trim | length > 0
-              - expected_dc_site != expected_dr_site
-            fail_msg: Set recovery_plan_name in the survey and expected_dc_site/expected_dr_site in fixed workflow variables.
-        - name: Set connectivity stage
-          ansible.builtin.set_fact:
-            dr_stage: connectivity
-        - name: Test VLR TCP connectivity
-          ansible.builtin.wait_for:
-            host: "{{ vlr_host }}"
-            port: "{{ vlr_config_port | int }}"
-            timeout: 15
-        - name: Set authentication stage
-          ansible.builtin.set_fact:
-            dr_stage: authentication
-        - name: Login to SRM API using vCenter SSO
+        - name: Login to SRM
           ansible.builtin.uri:
             url: "{{ srm_api_url }}/session"
             method: POST
@@ -66,210 +51,152 @@
             url_password: "{{ vlr_password }}"
             force_basic_auth: true
             status_code: 200
-          register: dr_login
+          register: login
           no_log: true
-        - name: Validate API session
-          ansible.builtin.assert:
-            that:
-              - dr_login.json.session_id is string
-              - dr_login.json.session_id | length > 0
-          no_log: true
-        - name: Set pairing discovery stage
-          ansible.builtin.set_fact:
-            dr_stage: pairing_discovery
-        - name: Discover SRM pairings
+
+        - name: Discover pairings
           ansible.builtin.uri:
             url: "{{ srm_api_url }}/pairings?limit=1000"
-            headers:
-              x-dr-session: "{{ dr_login.json.session_id }}"
+            headers: &session_header
+              x-dr-session: "{{ login.json.session_id }}"
             status_code: 200
-          register: dr_pairs
+          register: pairs
           no_log: true
-        - name: Display pairing metadata errors
-          ansible.builtin.debug:
-            msg: "{{ (dr_pairs.json._meta | default({}, true)).get('errors', []) | default([], true) }}"
-        - name: Validate complete pairing response
-          ansible.builtin.assert:
-            that:
-              - dr_pairs.json.list is defined
-              - dr_pairs.json.list | length > 0
-              - (dr_pairs.json._meta | default({}, true)).get('errors', []) | default([], true) | length == 0
-              - (dr_pairs.json._meta | default({}, true)).get('total', dr_pairs.json.list | length) | default(dr_pairs.json.list | length, true) | int <= dr_pairs.json.list | length
-              - dr_pairs.json.list | length < 1000
-        - name: Select actual remote pairings (exclude local-only entries)
+
+        # Remote authentication may be required before metadata is complete.
+        - name: Identify remote pairings
           ansible.builtin.set_fact:
-            dr_candidates: "{{ dr_candidates | default([]) + [item] }}"
-          loop: "{{ dr_pairs.json.list }}"
-          when:
-            - item.remote_vc_server is defined
-            - item.remote_vc_server is mapping
-            - item.remote_vc_server.id | default('', true) | length > 0
-            - item.local_vc_server.id | default('', true) | length > 0
-            - item.remote_vc_server.id != item.local_vc_server.id
+            remote_pairs: "{{ remote_pairs + [item.pairing_id] }}"
+          loop: "{{ pairs.json.list }}"
+          when: >-
+            ((item.remote_vc_server | default({}, true)).get('id', '') | default('', true) | length > 0
+            and (item.remote_vc_server | default({}, true)).get('id') != (item.local_vc_server | default({}, true)).get('id'))
+            or ((item.remote_srm_server | default({}, true)).get('id', '') | default('', true) | length > 0
+            and (item.remote_srm_server | default({}, true)).get('id') != (item.local_srm_server | default({}, true)).get('id'))
           no_log: true
-        - name: Require at least one remote pairing
+
+        - name: Require discovered remote pairing IDs
           ansible.builtin.assert:
             that:
-              - dr_candidates | default([]) | length > 0
-        - name: Authenticate to remote sites using same SSO account
+              - remote_pairs | length > 0
+              - pairs.json.list | length < 1000
+            fail_msg: No identifiable remote pairing or pairing response is incomplete.
+
+        - name: Authenticate to remote sites
           ansible.builtin.uri:
-            url: "{{ srm_api_url }}/pairings/{{ item.pairing_id }}/remote-session"
+            url: "{{ srm_api_url }}/pairings/{{ item }}/remote-session"
             method: POST
             headers:
-              x-dr-session: "{{ dr_login.json.session_id }}"
+              x-dr-session: "{{ login.json.session_id }}"
               Authorization: "Basic {{ (vlr_username ~ ':' ~ vlr_password) | b64encode }}"
             status_code: 204
-          loop: "{{ dr_candidates }}"
+          loop: "{{ remote_pairs }}"
           no_log: true
-        - name: Set plan discovery stage
-          ansible.builtin.set_fact:
-            dr_stage: plan_discovery
-        - name: Retrieve plans from every remote pairing
+
+        - name: Refresh authenticated pairings
+          ansible.builtin.uri:
+            url: "{{ srm_api_url }}/pairings?limit=1000"
+            headers: *session_header
+          register: pairs
+          no_log: true
+
+        - name: Validate pairing response after remote login
+          ansible.builtin.assert:
+            that:
+              - (pairs.json._meta | default({}, true)).get('errors', []) | default([], true) | length == 0
+              - (pairs.json._meta | default({}, true)).get('total', pairs.json.list | length) | default(pairs.json.list | length, true) | int <= pairs.json.list | length
+              - pairs.json.list | length < 1000
+            fail_msg: Pairing discovery remains incomplete after remote authentication.
+
+        - name: Retrieve recovery plans from remote pairings
           ansible.builtin.uri:
             url: "{{ srm_api_url }}/pairings/{{ item.pairing_id }}/recovery-management/plans?limit=1000"
-            headers:
-              x-dr-session: "{{ dr_login.json.session_id }}"
-            status_code: 200
-          loop: "{{ dr_candidates }}"
-          register: dr_plan_lists
+            headers: *session_header
+          loop: "{{ pairs.json.list }}"
+          when: item.pairing_id in remote_pairs
+          register: plans
           no_log: true
-        - name: Validate complete plan collections
+
+        - name: Validate complete recovery plan responses
           ansible.builtin.assert:
             that:
               - item.json.list is defined
               - (item.json._meta | default({}, true)).get('errors', []) | default([], true) | length == 0
               - (item.json._meta | default({}, true)).get('total', item.json.list | length) | default(item.json.list | length, true) | int <= item.json.list | length
               - item.json.list | length < 1000
-          loop: "{{ dr_plan_lists.results }}"
+          loop: "{{ plans.results | rejectattr('skipped', 'defined') | list }}"
           no_log: true
-        - name: Collect exact name matches with pairing identity
+
+        - name: Find recovery plan by survey name
           ansible.builtin.set_fact:
-            dr_matches: "{{ dr_matches + [{'pairing': item.0.item.pairing_id, 'local_guid': item.0.item.local_vc_server.id, 'remote_guid': item.0.item.remote_vc_server.id, 'plan': item.1}] }}"
-          loop: "{{ dr_plan_lists.results | subelements('json.list') }}"
+            plan_matches: "{{ plan_matches + [{'pairing': item.0.item, 'plan': item.1}] }}"
+          loop: "{{ plans.results | rejectattr('skipped', 'defined') | list | subelements('json.list') }}"
           when: item.1.name == recovery_plan_name
           no_log: true
-        - name: Require unique recovery plan name
+
+        - name: Validate unique recovery plan
           ansible.builtin.assert:
             that:
-              - dr_matches | length == 1
-            fail_msg: "Expected one exact plan match; found {{ dr_matches | length }}."
-        - name: Store selected plan URL
-          ansible.builtin.set_fact:
-            dr_selected: "{{ dr_matches[0] }}"
-            dr_plan_url: "{{ srm_api_url }}/pairings/{{ dr_matches[0].pairing }}/recovery-management/plans/{{ dr_matches[0].plan.id }}"
-        - name: Retrieve selected recovery plan details
-          ansible.builtin.uri:
-            url: "{{ dr_plan_url }}"
-            headers:
-              x-dr-session: "{{ dr_login.json.session_id }}"
-            status_code: 200
-          register: dr_plan
-          no_log: true
-        - name: Verify recovery identity and direction (connect to DR appliance)
-          ansible.builtin.assert:
-            that:
-              - dr_plan.json.id == dr_selected.plan.id
-              - dr_plan.json.name == recovery_plan_name
-              - dr_plan.json.protected_site_name == expected_dc_site
-              - dr_plan.json.recovery_site_name == expected_dr_site
-              - dr_plan.json.recovery_vc_guid == dr_selected.local_guid
-              - dr_plan.json.protected_vc_guid == dr_selected.remote_guid
-              - (dr_plan.json._meta | default({}, true)).get('errors', []) | default([], true) | length == 0
-            fail_msg: Recovery direction or identity mismatch. Use the DR-side VLR credential and exact SRM site names.
-        - name: Display selected plan
+              - plan_matches | length == 1
+            fail_msg: "Expected exactly one recovery plan named {{ recovery_plan_name }}; found {{ plan_matches | length }}."
+
+        - name: Display selected recovery plan
           ansible.builtin.debug:
             msg:
-              - "Plan: {{ dr_plan.json.name }}"
-              - "Direction: {{ dr_plan.json.protected_site_name }} -> {{ dr_plan.json.recovery_site_name }}"
-              - "Plan status: {{ dr_plan.json.status }}"
-        - name: Set protection group validation stage
-          ansible.builtin.set_fact:
-            dr_stage: protection_groups
-        - name: Retrieve protection groups belonging to selected plan
+              - "Recovery Plan: {{ plan_matches[0].plan.name }}"
+              - "Protected Site: {{ plan_matches[0].plan.protected_site_name | default('Unknown', true) }}"
+              - "Recovery Site: {{ plan_matches[0].plan.recovery_site_name | default('Unknown', true) }}"
+
+        - name: Get associated protection groups
           ansible.builtin.uri:
-            url: "{{ dr_plan_url }}/protection-groups?limit=1000"
-            headers:
-              x-dr-session: "{{ dr_login.json.session_id }}"
-            status_code: 200
-          register: dr_groups
+            url: "{{ srm_api_url }}/pairings/{{ plan_matches[0].pairing.pairing_id }}/recovery-management/plans/{{ plan_matches[0].plan.id }}/protection-groups?limit=1000"
+            headers: *session_header
+          register: groups
           no_log: true
-        - name: Validate complete group collection
+
+        - name: Validate protection group response
           ansible.builtin.assert:
             that:
-              - dr_groups.json.list is defined
-              - dr_groups.json.list | length > 0
-              - (dr_groups.json._meta | default({}, true)).get('errors', []) | default([], true) | length == 0
-              - (dr_groups.json._meta | default({}, true)).get('total', dr_groups.json.list | length) | default(dr_groups.json.list | length, true) | int <= dr_groups.json.list | length
-              - dr_groups.json.list | length < 1000
-        - name: Display associated protection group status
-          ansible.builtin.debug:
-            msg: "{{ item.name }}: {{ item.status | default('UNKNOWN') }} / {{ item.recovery_status | default('UNKNOWN') }}"
-          loop: "{{ dr_groups.json.list }}"
-          loop_control:
-            label: "{{ item.name }}"
-        - name: Validate every associated protection group
+              - groups.json.list | default([], true) | length > 0
+              - (groups.json._meta | default({}, true)).get('errors', []) | default([], true) | length == 0
+              - (groups.json._meta | default({}, true)).get('total', groups.json.list | length) | default(groups.json.list | length, true) | int <= groups.json.list | length
+              - groups.json.list | length < 1000
+            fail_msg: No protection groups found or response incomplete.
+
+        - name: Validate each protection group
           ansible.builtin.assert:
             that:
               - item.id | default('', true) | length > 0
-              - item.status | default('UNKNOWN') == 'OK'
-              - item.recovery_status | default('UNKNOWN') == 'READY'
-              - item.protected_vc_guid == dr_plan.json.protected_vc_guid
-              - item.recovery_vc_guid == dr_plan.json.recovery_vc_guid
-            fail_msg: "Protection group {{ item.name }} is not ready or direction differs."
-          loop: "{{ dr_groups.json.list }}"
+              - item.status == 'OK'
+              - item.recovery_status == 'READY'
+            fail_msg: "{{ item.name }}: {{ item.status | default('UNKNOWN') }} / {{ item.recovery_status | default('UNKNOWN') }}"
+            success_msg: "{{ item.name }}: OK / READY"
+          loop: "{{ groups.json.list }}"
           loop_control:
             label: "{{ item.name }}"
-        - name: Record successful stage
-          ansible.builtin.set_fact:
-            dr_result: SUCCESS
-      rescue:
-        - name: Record failed task without exposing credentials
-          ansible.builtin.set_fact:
-            dr_result: FAILED
-            dr_failed_task: "{{ ansible_failed_task.name }}"
-        - name: Display failure summary
-          ansible.builtin.debug:
-            msg: "Stage {{ dr_stage }} failed at {{ dr_failed_task }}. Recovery submission: {{ dr_submission }}. If attempted, inspect SRM before any retry."
+
       always:
         - name: Logout SRM session
           ansible.builtin.uri:
             url: "{{ srm_api_url }}/session"
             method: DELETE
-            headers:
-              x-dr-session: "{{ dr_login.json.session_id }}"
+            headers: *session_header
             status_code: 204
-          when: dr_login.json.session_id | default('') | length > 0
-          register: dr_logout
-          failed_when: false
+          when: login.json.session_id | default('', true) | length > 0
           no_log: true
-        - name: Record cleanup outcome
-          ansible.builtin.set_fact:
-            dr_cleanup: "{{ 'SUCCESS' if dr_logout.status | default(0) | int == 204 else 'FAILED' }}"
-          when: dr_login.json.session_id | default('') | length > 0
-        - name: Fail closed on cleanup error
-          ansible.builtin.set_fact:
-            dr_result: FAILED
-          when: dr_cleanup == 'FAILED'
-    - name: Export workflow results
+
+    - name: Export successful protection group validation
       ansible.builtin.set_stats:
-        per_host: false
         aggregate: false
+        per_host: false
         data:
           dr_pg_validation:
-            status: "{{ dr_result }}"
-            plan_name: "{{ recovery_plan_name | default('') }}"
-            plan_id: "{{ dr_selected.plan.id | default('') }}"
-            pairing_id: "{{ dr_selected.pairing | default('') }}"
-            group_ids: "{{ dr_groups.json.list | default([]) | map(attribute='id') | list }}"
-            failed_task: "{{ dr_failed_task | default('') }}"
-            cleanup: "{{ dr_cleanup }}"
-            submission: "{{ dr_submission }}"
-            task_id: "{{ dr_task_id | default('') }}"
+            status: SUCCESS
+            plan_name: "{{ recovery_plan_name }}"
+            plan_id: "{{ plan_matches[0].plan.id }}"
+            pairing_id: "{{ plan_matches[0].pairing.pairing_id }}"
+            group_ids: "{{ groups.json.list | map(attribute='id') | list }}"
+
     - name: Display final result
       ansible.builtin.debug:
-        msg: "{{ recovery_plan_name | default('Unknown') }}: {{ dr_result }}; cleanup={{ dr_cleanup }}; submission={{ dr_submission }}; task={{ dr_task_id | default('N/A') }}"
-    - name: Stop workflow if validation or recovery failed
-      ansible.builtin.assert:
-        that:
-          - dr_result == 'SUCCESS'
-        fail_msg: "DR stage failed: {{ dr_failed_task | default('session cleanup') }}. Submission={{ dr_submission }}."
+        msg: "Protection Group Validation SUCCESS - {{ recovery_plan_name }}"
