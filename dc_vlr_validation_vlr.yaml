@@ -157,11 +157,12 @@
           ansible.builtin.assert:
             that:
               - vlr_appliance.json is defined
-              - vlr_appliance.json.hostname is defined
+              - vlr_appliance.json is mapping
+              - vlr_appliance.json.hostname | default('', true) | length > 0
               - vlr_appliance.json.appliance_version is defined
               - >-
-                (vlr_appliance.json._meta | default({}))
-                .get('errors', []) | length == 0
+                (vlr_appliance.json._meta | default({}, true))
+                .get('errors', []) | default([], true) | length == 0
             fail_msg: "Unable to retrieve valid VLR appliance information."
 
         - name: Record Appliance Information Success
