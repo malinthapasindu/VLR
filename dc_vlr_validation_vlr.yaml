@@ -1,0 +1,552 @@
+
+---
+- name: Validate DC VMware Live Recovery Appliance
+  hosts: localhost
+  connection: local
+  gather_facts: false
+
+  vars:
+
+    validation_failed: false
+    validation_error: ""
+    validation_stage: "credentials"
+
+    validation_results:
+      credentials: "NOT EXECUTED"
+      tcp_connectivity: "NOT EXECUTED"
+      authentication: "NOT EXECUTED"
+      appliance_information: "NOT EXECUTED"
+      hostname_validation: "NOT EXECUTED"
+      vcenter_registration: "NOT EXECUTED"
+      service_discovery: "NOT EXECUTED"
+      service_health: "NOT EXECUTED"
+      session_cleanup: "NOT EXECUTED"
+
+  module_defaults:
+    ansible.builtin.uri:
+      validate_certs: "{{ validate_certs | default(true) | bool }}"
+      return_content: true
+      timeout: 30
+      follow_redirects: none
+
+  tasks:
+
+    - name: Validate DC VLR Appliance
+      block:
+
+        # ==============================================
+        # STEP 01 - Validate credential variables
+        # ==============================================
+
+        - name: Validate VLR Credential Variables
+          ansible.builtin.assert:
+            that:
+              - vlr_host | default('') | length > 0
+              - vlr_username | default('') | length > 0
+              - vlr_password | default('') | length > 0
+              - vlr_config_api_url | default('') | length > 0
+              - vlr_config_api_url is match('^https://')
+              - vlr_expected_hostname | default('') | length > 0
+            fail_msg: >-
+              Required VLR credential or configuration variables
+              are missing. Check the AAP credential and extra variables.
+          no_log: true
+
+        - name: Record Credential Validation Success
+          ansible.builtin.set_fact:
+            validation_results: >-
+              {{ validation_results |
+                 combine({'credentials': 'SUCCESS'}) }}
+
+        - name: Display Credential Validation Result
+          ansible.builtin.debug:
+            msg: "VLR credential variables: SUCCESS"
+
+        # ==============================================
+        # STEP 02 - Validate TCP connectivity
+        # ==============================================
+
+        - name: Set TCP Connectivity Validation Stage
+          ansible.builtin.set_fact:
+            validation_stage: "tcp_connectivity"
+
+        - name: Test TCP Connectivity to DC VLR
+          ansible.builtin.wait_for:
+            host: "{{ vlr_host }}"
+            port: "{{ vlr_config_port | default(443) | int }}"
+            state: started
+            timeout: 15
+            connect_timeout: 5
+          register: vlr_tcp_check
+
+        - name: Record TCP Connectivity Success
+          ansible.builtin.set_fact:
+            validation_results: >-
+              {{ validation_results |
+                 combine({'tcp_connectivity': 'SUCCESS'}) }}
+
+        - name: Display TCP Connectivity Result
+          ansible.builtin.debug:
+            msg:
+              - "DC VLR TCP connectivity: SUCCESS"
+              - "Host: {{ vlr_host }}"
+              - "Port: {{ vlr_config_port | default(443) }}"
+
+        # ==============================================
+        # STEP 03 - Authenticate to Configuration API
+        # ==============================================
+
+        - name: Set Authentication Validation Stage
+          ansible.builtin.set_fact:
+            validation_stage: "authentication"
+
+        - name: Authenticate to VLR Configuration REST API
+          ansible.builtin.uri:
+            url: "{{ vlr_config_api_url }}/session"
+            method: POST
+            url_username: "{{ vlr_username }}"
+            url_password: "{{ vlr_password }}"
+            force_basic_auth: true
+            status_code: 200
+          register: vlr_login
+          no_log: true
+
+        - name: Validate Authentication Session Token
+          ansible.builtin.assert:
+            that:
+              - vlr_login.json.session_id is defined
+              - vlr_login.json.session_id is string
+              - vlr_login.json.session_id | length > 0
+            fail_msg: "VLR API did not return a valid session ID."
+          no_log: true
+
+        - name: Store VLR Session ID
+          ansible.builtin.set_fact:
+            vlr_session_id: "{{ vlr_login.json.session_id }}"
+          no_log: true
+
+        - name: Record Authentication Success
+          ansible.builtin.set_fact:
+            validation_results: >-
+              {{ validation_results |
+                 combine({'authentication': 'SUCCESS'}) }}
+
+        - name: Display Authentication Result
+          ansible.builtin.debug:
+            msg: "DC VLR Configuration API authentication: SUCCESS"
+
+        # ==============================================
+        # STEP 04 - Retrieve appliance information
+        # ==============================================
+
+        - name: Set Appliance Information Validation Stage
+          ansible.builtin.set_fact:
+            validation_stage: "appliance_information"
+
+        - name: Retrieve VLR Appliance Information
+          ansible.builtin.uri:
+            url: "{{ vlr_config_api_url }}/appliance"
+            method: GET
+            headers:
+              x-dr-session: "{{ vlr_session_id }}"
+            status_code: 200
+          register: vlr_appliance
+          no_log: true
+
+        - name: Validate Appliance Information Response
+          ansible.builtin.assert:
+            that:
+              - vlr_appliance.json is defined
+              - vlr_appliance.json.hostname is defined
+              - vlr_appliance.json.appliance_version is defined
+              - >-
+                (vlr_appliance.json._meta | default({}))
+                .get('errors', []) | length == 0
+            fail_msg: "Unable to retrieve valid VLR appliance information."
+
+        - name: Record Appliance Information Success
+          ansible.builtin.set_fact:
+            validation_results: >-
+              {{ validation_results |
+                 combine({'appliance_information': 'SUCCESS'}) }}
+
+        - name: Display VLR Appliance Information
+          ansible.builtin.debug:
+            msg:
+              - "Appliance information: SUCCESS"
+              - "Hostname: {{ vlr_appliance.json.hostname }}"
+              - "Product: {{ vlr_appliance.json.product_name | default('Unknown') }}"
+              - "Version: {{ vlr_appliance.json.appliance_version }}"
+              - "Product build: {{ vlr_appliance.json.product_build_number | default('Unknown') }}"
+              - "Appliance build: {{ vlr_appliance.json.appliance_build_number | default('Unknown') }}"
+
+        # ==============================================
+        # STEP 05 - Validate appliance hostname
+        # ==============================================
+
+        - name: Set Hostname Validation Stage
+          ansible.builtin.set_fact:
+            validation_stage: "hostname_validation"
+
+        - name: Validate VLR Appliance Hostname
+          ansible.builtin.assert:
+            that:
+              - >-
+                vlr_appliance.json.hostname | lower ==
+                vlr_expected_hostname | lower
+            fail_msg: >-
+              VLR hostname mismatch.
+              Expected: {{ vlr_expected_hostname }}.
+              Actual: {{ vlr_appliance.json.hostname }}.
+            success_msg: "VLR appliance hostname: SUCCESS"
+
+        - name: Record Hostname Validation Success
+          ansible.builtin.set_fact:
+            validation_results: >-
+              {{ validation_results |
+                 combine({'hostname_validation': 'SUCCESS'}) }}
+
+        # ==============================================
+        # STEP 06 - Validate vCenter registration
+        # ==============================================
+
+        - name: Set vCenter Registration Validation Stage
+          ansible.builtin.set_fact:
+            validation_stage: "vcenter_registration"
+
+        - name: Retrieve VLR Registration Configuration
+          ansible.builtin.uri:
+            url: "{{ vlr_config_api_url }}/appliance/configuration-manager/configuration"
+            method: GET
+            headers:
+              x-dr-session: "{{ vlr_session_id }}"
+            status_code: 200
+          register: vlr_registration
+          no_log: true
+
+        - name: Validate vCenter Registration
+          ansible.builtin.assert:
+            that:
+              - vlr_registration.json is defined
+              - vlr_registration.json.site_name | default('') | length > 0
+              - vlr_registration.json.connection is defined
+              - >-
+                vlr_registration.json.connection.vc_instance_id
+                | default('') | length > 0
+              - >-
+                (vlr_registration.json._meta | default({}))
+                .get('errors', []) | length == 0
+            fail_msg: >-
+              VLR appliance is not correctly registered
+              or its registration configuration is incomplete.
+            success_msg: "VLR vCenter registration configuration: SUCCESS"
+
+        - name: Record vCenter Registration Success
+          ansible.builtin.set_fact:
+            validation_results: >-
+              {{ validation_results |
+                 combine({'vcenter_registration': 'SUCCESS'}) }}
+
+        - name: Display VLR Registration Information
+          ansible.builtin.debug:
+            msg:
+              - "Site name: {{ vlr_registration.json.site_name }}"
+              - "vCenter instance ID: {{ vlr_registration.json.connection.vc_instance_id }}"
+              - "Extension key: {{ vlr_registration.json.extension_key | default('Unknown') }}"
+              - "Registration configuration: AVAILABLE"
+
+        # ==============================================
+        # STEP 07 - Retrieve VLR service information
+        # ==============================================
+
+        - name: Set Service Discovery Validation Stage
+          ansible.builtin.set_fact:
+            validation_stage: "service_discovery"
+
+        - name: Retrieve All VLR Services
+          ansible.builtin.uri:
+            url: "{{ vlr_config_api_url }}/services?limit=100"
+            method: GET
+            headers:
+              x-dr-session: "{{ vlr_session_id }}"
+            status_code: 200
+          register: vlr_services
+          no_log: true
+
+        - name: Validate VLR Services API Response
+          ansible.builtin.assert:
+            that:
+              - vlr_services.json.list is defined
+              - vlr_services.json.list | length > 0
+              - >-
+                (vlr_services.json._meta | default({}))
+                .get('errors', []) | length == 0
+              - >-
+                (vlr_services.json._meta | default({}))
+                .get('total', vlr_services.json.list | length)
+                | int <= vlr_services.json.list | length
+            fail_msg: "Unable to retrieve complete VLR service information."
+
+        - name: Record Service Discovery Success
+          ansible.builtin.set_fact:
+            validation_results: >-
+              {{ validation_results |
+                 combine({'service_discovery': 'SUCCESS'}) }}
+
+        - name: Display All VLR Service Statuses
+          ansible.builtin.debug:
+            msg:
+              - "Service ID: {{ item.id }}"
+              - "Service name: {{ item.name | default(item.id) }}"
+              - "Startup type: {{ item.startup_type | default('Unknown') }}"
+              - "Status: {{ 'RUNNING' if item.is_running | default(false) | bool else 'STOPPED' }}"
+          loop: "{{ vlr_services.json.list }}"
+          loop_control:
+            label: "{{ item.id }}"
+
+        # ==============================================
+        # STEP 08 - Validate required service health
+        # ==============================================
+
+        - name: Set Service Health Validation Stage
+          ansible.builtin.set_fact:
+            validation_stage: "service_health"
+
+        - name: Validate Required Service Configuration
+          ansible.builtin.assert:
+            that:
+              - vlr_required_services is defined
+              - vlr_required_services is sequence
+              - vlr_required_services is not string
+              - vlr_required_services | length > 0
+            fail_msg: >-
+              Required VLR service IDs are not configured.
+              Review the discovered service IDs and configure
+              vlr_required_services in the Job Template.
+
+        - name: Identify Available VLR Service IDs
+          ansible.builtin.set_fact:
+            available_service_ids: >-
+              {{ vlr_services.json.list |
+                 map(attribute='id') | list }}
+
+        - name: Identify Running VLR Service IDs
+          ansible.builtin.set_fact:
+            running_service_ids: >-
+              {{ vlr_services.json.list |
+                 selectattr('is_running', 'defined') |
+                 selectattr('is_running', 'equalto', true) |
+                 map(attribute='id') | list }}
+
+        - name: Identify Missing and Stopped Services
+          ansible.builtin.set_fact:
+            missing_services: >-
+              {{ vlr_required_services |
+                 difference(available_service_ids) }}
+            stopped_services: >-
+              {{ vlr_required_services |
+                 intersect(available_service_ids) |
+                 difference(running_service_ids) }}
+
+        - name: Display Required Service Validation Results
+          ansible.builtin.debug:
+            msg: >-
+              {{ item }} :
+              {{ 'NOT FOUND' if item in missing_services
+                 else 'STOPPED' if item in stopped_services
+                 else 'RUNNING' }}
+          loop: "{{ vlr_required_services }}"
+
+        - name: Validate Required VLR Services
+          ansible.builtin.assert:
+            that:
+              - missing_services | length == 0
+              - stopped_services | length == 0
+            fail_msg: >-
+              Required VLR service validation failed.
+              Missing services: {{ missing_services | join(', ') | default('None', true) }}.
+              Stopped services: {{ stopped_services | join(', ') | default('None', true) }}.
+            success_msg: "All required VLR services are running."
+
+        - name: Record Service Health Success
+          ansible.builtin.set_fact:
+            validation_results: >-
+              {{ validation_results |
+                 combine({'service_health': 'SUCCESS'}) }}
+
+      # ================================================
+      # ERROR HANDLING
+      # ================================================
+
+      rescue:
+
+        - name: Record Failed Validation Stage
+          ansible.builtin.set_fact:
+            validation_failed: true
+            validation_results: >-
+              {{ validation_results |
+                 combine({validation_stage: 'FAILED'}) }}
+
+        - name: Generate Validation Error Message
+          ansible.builtin.set_fact:
+            validation_error: >-
+              {% if validation_stage == 'credentials' %}
+              Required VLR credentials or configuration variables
+              are missing or invalid.
+
+              {% elif validation_stage == 'tcp_connectivity' %}
+              Unable to establish TCP connectivity to
+              {{ vlr_host }}:{{ vlr_config_port | default(443) }}.
+
+              {% elif validation_stage == 'authentication' %}
+              VLR Configuration API authentication failed.
+              HTTP status:
+              {{ (vlr_login | default({})).get('status', 'Unavailable') }}.
+              Check credentials, certificate trust and API URL.
+
+              {% elif validation_stage == 'appliance_information' %}
+              Unable to retrieve valid VLR appliance information.
+              HTTP status:
+              {{ (vlr_appliance | default({})).get('status', 'Unavailable') }}.
+
+              {% elif validation_stage == 'hostname_validation' %}
+              VLR hostname validation failed.
+              Expected: {{ vlr_expected_hostname }}.
+              Actual: {{ vlr_appliance.json.hostname | default('Unknown') }}.
+
+              {% elif validation_stage == 'vcenter_registration' %}
+              VLR vCenter registration validation failed.
+              HTTP status:
+              {{ (vlr_registration | default({})).get('status', 'Unavailable') }}.
+
+              {% elif validation_stage == 'service_discovery' %}
+              Unable to retrieve complete VLR service information.
+              HTTP status:
+              {{ (vlr_services | default({})).get('status', 'Unavailable') }}.
+
+              {% elif validation_stage == 'service_health' %}
+              Required VLR service validation failed.
+              Missing services:
+              {{ missing_services | default([]) | join(', ') | default('None', true) }}.
+              Stopped services:
+              {{ stopped_services | default([]) | join(', ') | default('None', true) }}.
+              Verify the required service IDs and service statuses.
+
+              {% else %}
+              Unexpected validation failure.
+
+              {% endif %}
+
+        - name: Display Validation Failure
+          ansible.builtin.debug:
+            msg:
+              - "Failed stage: {{ validation_stage }}"
+              - "Failed task: {{ ansible_failed_task.name }}"
+              - "Error: {{ validation_error | trim }}"
+
+      # ================================================
+      # SESSION CLEANUP
+      # ================================================
+
+      always:
+
+        - name: Delete Temporary VLR API Session
+          ansible.builtin.uri:
+            url: "{{ vlr_config_api_url }}/session"
+            method: DELETE
+            headers:
+              x-dr-session: "{{ vlr_session_id }}"
+            status_code: 204
+          when: vlr_session_id is defined
+          register: vlr_logout
+          failed_when: false
+          no_log: true
+
+        - name: Record Successful Session Cleanup
+          ansible.builtin.set_fact:
+            validation_results: >-
+              {{ validation_results |
+                 combine({'session_cleanup': 'SUCCESS'}) }}
+          when:
+            - vlr_session_id is defined
+            - vlr_logout.status | default(0) | int == 204
+
+        - name: Record Session Cleanup Failure
+          ansible.builtin.set_fact:
+            validation_failed: true
+            validation_results: >-
+              {{ validation_results |
+                 combine({'session_cleanup': 'FAILED'}) }}
+            validation_error: >-
+              {{ validation_error }}
+              Temporary VLR API session cleanup failed.
+              HTTP status:
+              {{ vlr_logout.status | default('Unavailable') }}.
+          when:
+            - vlr_session_id is defined
+            - vlr_logout.status | default(0) | int != 204
+
+        - name: Record Session Cleanup Not Required
+          ansible.builtin.set_fact:
+            validation_results: >-
+              {{ validation_results |
+                 combine({'session_cleanup': 'NOT REQUIRED'}) }}
+          when: vlr_session_id is not defined
+
+    # ================================================
+    # FINAL VALIDATION REPORT
+    # ================================================
+
+    - name: Display DC VLR Validation Summary
+      ansible.builtin.debug:
+        msg:
+          - "=============================================="
+          - "DC VMWARE LIVE RECOVERY VALIDATION REPORT"
+          - "=============================================="
+          - "Appliance: {{ vlr_host | default('Unknown') }}"
+          - "Credential validation: {{ validation_results.credentials }}"
+          - "TCP connectivity: {{ validation_results.tcp_connectivity }}"
+          - "API authentication: {{ validation_results.authentication }}"
+          - "Appliance information: {{ validation_results.appliance_information }}"
+          - "Hostname validation: {{ validation_results.hostname_validation }}"
+          - "vCenter registration: {{ validation_results.vcenter_registration }}"
+          - "Service discovery: {{ validation_results.service_discovery }}"
+          - "Service health: {{ validation_results.service_health }}"
+          - "Session cleanup: {{ validation_results.session_cleanup }}"
+          - "=============================================="
+          - "Overall status: {{ 'FAILED' if validation_failed | bool else 'SUCCESS' }}"
+          - "=============================================="
+
+    # ================================================
+    # EXPORT RESULTS TO AAP WORKFLOW
+    # ================================================
+
+    - name: Export VLR Validation Results
+      ansible.builtin.set_stats:
+        data:
+          dc_vlr_validation:
+            appliance: "{{ vlr_host | default('Unknown') }}"
+            overall_status: "{{ 'FAILED' if validation_failed | bool else 'SUCCESS' }}"
+            results: "{{ validation_results }}"
+            error: "{{ validation_error | trim }}"
+        per_host: false
+
+    # ================================================
+    # STOP WORKFLOW ON FAILURE
+    # ================================================
+
+    - name: Stop DR Workflow if VLR Validation Failed
+      ansible.builtin.fail:
+        msg:
+          - "DC VLR validation: FAILED"
+          - "{{ validation_error | trim }}"
+          - "DR automation workflow stopped."
+      when: validation_failed | bool
+
+    - name: Display Successful VLR Validation
+      ansible.builtin.debug:
+        msg:
+          - "DC VLR validation: SUCCESS"
+          - "All required appliance validations passed."
+          - "Ready for the next DR automation stage."
+      when: not (validation_failed | bool)
