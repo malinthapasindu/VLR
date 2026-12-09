@@ -67,7 +67,7 @@
               - vr_login.json.session_id | default('', true) | length > 0
           no_log: true
 
-         - name: Discover replication pairing
+        - name: Discover replication pairing
           ansible.builtin.uri:
             url: "{{ vr_api_url }}/pairings?limit=100"
             headers:
