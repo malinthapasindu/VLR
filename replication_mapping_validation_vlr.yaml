@@ -67,7 +67,7 @@
               - vr_login.json.session_id | default('', true) | length > 0
           no_log: true
 
-        - name: Discover replication pairing
+         - name: Discover replication pairing
           ansible.builtin.uri:
             url: "{{ vr_api_url }}/pairings?limit=100"
             headers:
@@ -76,13 +76,52 @@
           register: vr_pairs
           no_log: true
 
-        - name: Require exactly one pairing to avoid testing unintended sites
+        - name: Display Replication Pairing Count
+          ansible.builtin.debug:
+            msg:
+              - "HTTP Status: {{ vr_pairs.status }}"
+              - "Content Type: {{ vr_pairs.content_type | default('Unknown') }}"
+              - "JSON Available: {{ vr_pairs.json is defined }}"
+              - "Pairing Count: {{ vr_pairs.json.list | default([], true) | length }}"
+              - "JSON Fields: {{ (vr_pairs.json | default({})).keys() | list if (vr_pairs.json | default({})) is mapping else 'Unexpected format' }}"
+
+        - name: Display Discovered Replication Pairings
+          ansible.builtin.debug:
+            msg:
+              pairing_id: "{{ item.pairing_id | default('Unknown') }}"
+              local_vcenter: "{{ (item.local_vc_server | default({}, true)).get('url', 'Unknown') }}"
+              remote_vcenter: "{{ (item.remote_vc_server | default({}, true)).get('url', 'Unknown') }}"
+              local_vrms_id: "{{ (item.local_vrms | default({}, true)).get('id', 'Unknown') }}"
+          loop: "{{ vr_pairs.json.list if (vr_pairs.json.list | default(none)) is sequence and (vr_pairs.json.list | default(none)) is not string and (vr_pairs.json.list | default(none)) is not mapping else [] }}"
+          loop_control:
+            label: "{{ item.pairing_id | default('Unknown') }}"
+          when: vr_pairs.json is defined and vr_pairs.json is mapping
+
+        - name: Validate Replication Pairing Discovery
           ansible.builtin.assert:
             that:
-              - vr_pairs.json.list | default([], true) | length == 1
-              - (vr_pairs.json._meta | default({}, true)).get('total', 1) | default(1) | int == 1
+              - vr_pairs.json is defined
+              - vr_pairs.json is mapping
+              - vr_pairs.json.list is defined
+              - vr_pairs.json.list is sequence
+              - vr_pairs.json.list is not string
+              - vr_pairs.json.list is not mapping
               - (vr_pairs.json._meta | default({}, true)).get('errors', []) | default([], true) | length == 0
-            fail_msg: Expected exactly one replication pairing.
+              - vr_pairs.json.list | length == 1
+              - (vr_pairs.json._meta | default({}, true)).get('total') is none or (vr_pairs.json._meta | default({}, true)).get('total') | int == 1
+              - not ((vr_pairs.json._meta | default({}, true)).get('links') | default({}, true)).get('next')
+            fail_msg: >-
+              Expected one complete replication pairing.
+              Discovered pairing count: {{ vr_pairs.json.list | default([], true) | length }}.
+              Review the pairing discovery diagnostics. No mapping tests have been started.
+            success_msg: "Replication pairing discovery: SUCCESS"
+
+        - name: Validate discovered pairing and local VRMS identifiers
+          ansible.builtin.assert:
+            that:
+              - vr_pairs.json.list[0].pairing_id | default('', true) | length > 0
+              - vr_pairs.json.list[0].local_vrms.id | default('', true) | length > 0
+            fail_msg: "Pairing ID or local VRMS ID missing from API response."
 
         - name: Select local replication server
           ansible.builtin.set_fact:
