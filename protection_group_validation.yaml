@@ -152,7 +152,7 @@
             url: "{{ srm_api_url }}/pairings/{{ plan_matches[0].pairing.pairing_id }}/recovery-management/plans/{{ plan_matches[0].plan.id }}/protection-groups?limit=1000"
             headers: *session_header
           register: groups
-          no_log: true
+          no_log: false
 
         - name: Validate protection group response
           ansible.builtin.assert:
