@@ -10,6 +10,14 @@
     validation_failed: false
     validation_error: ""
     validation_stage: "credentials"
+    vlr_required_services: >-
+      {{
+        vlr_required_services_raw | default('', true)
+        | split(',')
+        | map('trim')
+        | reject('equalto', '')
+        | list
+      }}
 
     validation_results:
       credentials: "NOT EXECUTED"
