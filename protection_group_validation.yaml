@@ -151,16 +151,21 @@
           ansible.builtin.uri:
             url: "{{ srm_api_url }}/pairings/{{ plan_matches[0].pairing.pairing_id }}/recovery-management/plans/{{ plan_matches[0].plan.id }}/protection-groups?limit=1000"
             headers: *session_header
-          register: groups
-          no_log: false
+          register: pg_response
+          no_log: true
+
+        - name: Parse protection group API response
+          ansible.builtin.set_fact:
+            pg_data: "{{ pg_response.content | from_json }}"
 
         - name: Validate protection group response
           ansible.builtin.assert:
             that:
-              - groups.json.list | default([], true) | length > 0
-              - (groups.json._meta | default({}, true)).get('errors', []) | default([], true) | length == 0
-              - (groups.json._meta | default({}, true)).get('total', groups.json.list | length) | default(groups.json.list | length, true) | int <= groups.json.list | length
-              - groups.json.list | length < 1000
+              - pg_data is mapping
+              - pg_data.list | default([], true) | length > 0
+              - (pg_data._meta | default({}, true)).get('errors', []) | default([], true) | length == 0
+              - (pg_data._meta | default({}, true)).get('total', pg_data.list | length) | default(pg_data.list | length, true) | int <= pg_data.list | length
+              - pg_data.list | length < 1000
             fail_msg: No protection groups found or response incomplete.
 
         - name: Validate each protection group
@@ -171,7 +176,7 @@
               - item.recovery_status == 'READY'
             fail_msg: "{{ item.name }}: {{ item.status | default('UNKNOWN') }} / {{ item.recovery_status | default('UNKNOWN') }}"
             success_msg: "{{ item.name }}: OK / READY"
-          loop: "{{ groups.json.list }}"
+          loop: "{{ pg_data.list }}"
           loop_control:
             label: "{{ item.name }}"
 
@@ -195,7 +200,7 @@
             plan_name: "{{ recovery_plan_name }}"
             plan_id: "{{ plan_matches[0].plan.id }}"
             pairing_id: "{{ plan_matches[0].pairing.pairing_id }}"
-            group_ids: "{{ groups.json.list | map(attribute='id') | list }}"
+            group_ids: "{{ pg_data.list | map(attribute='id') | list }}"
 
     - name: Display final result
       ansible.builtin.debug:
