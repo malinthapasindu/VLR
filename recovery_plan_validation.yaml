@@ -67,7 +67,7 @@
             method: POST
             headers:
               x-dr-session: "{{ login.json.session_id }}"
-              Authorization: "Basic {{ (vlr_username ~ ':' ~ vlr_password) | b64encode }}"
+              Authorization: "Basic {{ (vcenter_username ~ ':' ~ vlr_password) | b64encode }}"
             status_code: 204
           no_log: true
 
