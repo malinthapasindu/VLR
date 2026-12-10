@@ -32,6 +32,10 @@
         fail_msg: Attach the VMware VLR Credential to the AAP Job Template.
       no_log: true
 
+    - name: Define recovery plan name from previous workflow job
+      ansible.builtin.set_fact:
+        recovery_plan_name: "{{ dr_pg_validation.plan_name }}"
+
     - name: Validate inherited protection group result and survey input
       ansible.builtin.assert:
         that:
@@ -50,7 +54,7 @@
           ansible.builtin.uri:
             url: "{{ srm_api_url }}/session"
             method: POST
-            url_username: "{{ vlr_username }}"
+            url_username: "{{ vcenter_username }}"
             url_password: "{{ vlr_password }}"
             force_basic_auth: true
             status_code: 200
