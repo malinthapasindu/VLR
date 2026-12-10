@@ -51,6 +51,7 @@
           - dr_plan_validation.plan_id | default('', true) | length > 0
           - dr_plan_validation.pairing_id | default('', true) | length > 0
           - dr_plan_validation.group_ids | default([], true) | length > 0
+          - dr_execution_enabled | default(false) | bool
         fail_msg: Run only after successful workflow validation and approval; enable execution in the restricted job template.
 
     - name: Use inherited recovery plan name
@@ -163,104 +164,6 @@
           ansible.builtin.debug:
             msg: "{{ selected_plan_name }} | {{ current_plan.protected_site_name }} -> {{ current_plan.recovery_site_name }} | DISASTER RECOVERY"
 
-        - name: Create temporary monitoring task file
-          ansible.builtin.tempfile:
-            state: file
-            suffix: .yaml
-          register: recovery_poll_file
-
-        - name: Write embedded recovery monitoring tasks
-          ansible.builtin.copy:
-            dest: "{{ recovery_poll_file.path }}"
-            mode: '0600'
-            content: !unsafe |
-              ---
-              - name: Poll only while recovery is active
-                when: not (recovery_terminal | bool)
-                block:
-                  - name: Retrieve recovery task status
-                    ansible.builtin.uri:
-                      url: "{{ srm_api_url }}/tasks/{{ recovery_task_id }}"
-                      headers:
-                        x-dr-session: "{{ login.json.session_id }}"
-                      status_code: 200
-                    register: task_response
-                    no_log: true
-                    retries: 3
-                    delay: 5
-                    until: task_response.status | default(0) == 200
-
-                  - name: Retrieve recovery plan progress
-                    ansible.builtin.uri:
-                      url: "{{ plan_url }}"
-                      headers:
-                        x-dr-session: "{{ login.json.session_id }}"
-                      status_code: 200
-                    register: plan_response
-                    no_log: true
-
-                  - name: Retrieve recovery steps (GUI recovery view)
-                    ansible.builtin.uri:
-                      url: "{{ plan_url }}/recovery-steps/recovery"
-                      headers:
-                        x-dr-session: "{{ login.json.session_id }}"
-                      status_code: 200
-                    register: step_response
-                    no_log: true
-                    retries: 3
-                    delay: 5
-                    until: step_response.status | default(0) == 200
-
-                  - name: Parse recovery monitoring responses
-                    ansible.builtin.set_fact:
-                      task_data: "{{ task_response.content | from_json }}"
-                      plan_data: "{{ plan_response.content | from_json }}"
-                      step_data: "{{ step_response.content | from_json }}"
-
-                  - name: Validate monitoring responses
-                    ansible.builtin.assert:
-                      that:
-                        - task_data.id == recovery_task_id
-                        - task_data.status in ['QUEUED', 'RUNNING', 'SUCCESS', 'ERROR', 'CANCELLED']
-                        - plan_data.id == dr_plan_validation.plan_id
-                        - plan_data.is_running is defined
-                        - step_data.list is defined
-                        - step_data.list | length > 0
-                        - (task_data._meta | default({}, true)).get('errors', []) | default([], true) | length == 0
-                        - (plan_data._meta | default({}, true)).get('errors', []) | default([], true) | length == 0
-                        - (step_data._meta | default({}, true)).get('errors', []) | default([], true) | length == 0
-                        - (step_data._meta | default({}, true)).get('total', step_data.list | length) | default(step_data.list | length, true) | int == step_data.list | length
-
-                  - name: Display overall recovery progress
-                    ansible.builtin.debug:
-                      msg:
-                        - "Plan: {{ plan_data.name }} | Progress: {{ plan_data.progress | default('N/A') }}%"
-                        - "Plan status: {{ plan_data.status }} | Task status: {{ task_data.status }}"
-                        - "{{ 'Operator action may be required in SRM.' if plan_data.status == 'WAITING_FOR_USER_INPUT' else 'Monitoring recovery.' }}"
-
-                  - name: Display each recovery step status
-                    ansible.builtin.debug:
-                      msg: >-
-                        {{ item.step_number }}. {{ item.title }} : {{ item.status }}
-                        {{ '(' ~ item.progress ~ '%)' if item.status == 'RUNNING' else '' }}
-                        {{ 'Warnings: ' ~ (item.warnings | join('; ')) if item.warnings | default([], true) | length > 0 else '' }}
-                        {{ 'Errors: ' ~ (item.errors | join('; ')) if item.errors | default([], true) | length > 0 else '' }}
-                    loop: "{{ step_data.list }}"
-                    loop_control:
-                      label: "{{ item.step_number }}"
-
-                  - name: Determine whether recovery has finished
-                    ansible.builtin.set_fact:
-                      recovery_terminal: >-
-                        {{ task_data.status in ['ERROR', 'CANCELLED'] or
-                           (task_data.status == 'SUCCESS' and plan_data.is_running is sameas false
-                            and plan_data.status != 'READY_STATE') }}
-
-                  - name: Wait before next status check
-                    ansible.builtin.pause:
-                      seconds: "{{ poll_seconds | int }}"
-                    when: not (recovery_terminal | bool)
-
         - name: Record submission time and intent
           ansible.builtin.set_fact:
             recovery_submit_epoch: "{{ now(utc=true).strftime('%s') | int }}"
@@ -294,19 +197,83 @@
           ansible.builtin.debug:
             msg: "Recovery submitted. Task ID: {{ recovery_task_id }}"
 
-        - name: Monitor recovery until completion
-          ansible.builtin.include_tasks: "{{ recovery_poll_file.path }}"
-          loop: "{{ range(1, max_polls | int + 1) | list }}"
-          loop_control:
-            loop_var: poll_number
-            label: "Poll {{ poll_number }}"
-          when: not (recovery_terminal | bool)
+        - name: Display recovery monitoring information
+          ansible.builtin.debug:
+            msg: "Monitoring {{ selected_plan_name }} every {{ poll_seconds }} seconds. Final recovery steps will be printed when the task finishes."
 
-        - name: Require terminal recovery outcome
+        - name: Poll recovery task until a terminal status is returned
+          ansible.builtin.uri:
+            url: "{{ srm_api_url }}/tasks/{{ recovery_task_id }}"
+            headers: *session_header
+            status_code: 200
+          register: task_response
+          until: >-
+            task_response.status | default(0) == 200 and
+            (task_response.content | from_json).status in ['SUCCESS', 'ERROR', 'CANCELLED']
+          retries: "{{ max_polls | int }}"
+          delay: "{{ poll_seconds | int }}"
+          no_log: true
+
+        - name: Store final recovery task response
+          ansible.builtin.set_fact:
+            task_data: "{{ task_response.content | from_json }}"
+            recovery_terminal: true
+
+        - name: Display terminal recovery task status
+          ansible.builtin.debug:
+            msg: "Recovery task {{ recovery_task_id }}: {{ task_data.status }}"
+
+        - name: Retrieve final recovery plan status
+          ansible.builtin.uri:
+            url: "{{ plan_url }}"
+            headers: *session_header
+            status_code: 200
+          register: plan_response
+          until: >-
+            plan_response.status | default(0) == 200 and
+            (task_data.status != 'SUCCESS' or
+             ((plan_response.content | from_json).is_running is sameas false and
+              (plan_response.content | from_json).status != 'READY_STATE'))
+          retries: 12
+          delay: "{{ poll_seconds | int }}"
+          no_log: true
+
+        - name: Retrieve final recovery steps
+          ansible.builtin.uri:
+            url: "{{ plan_url }}/recovery-steps/recovery"
+            headers: *session_header
+            status_code: 200
+          register: step_response
+          no_log: true
+
+        - name: Store recovery plan and steps in variables
+          ansible.builtin.set_fact:
+            plan_data: "{{ plan_response.content | from_json }}"
+            step_data: "{{ step_response.content | from_json }}"
+
+        - name: Validate recovery monitoring responses
           ansible.builtin.assert:
             that:
-              - recovery_terminal | bool
-            fail_msg: Monitoring limit reached. Recovery may still be running. Inspect SRM; do not resubmit.
+              - task_data.id == recovery_task_id
+              - plan_data.id == dr_plan_validation.plan_id
+              - step_data.list is defined
+              - step_data.list | length > 0
+              - (task_data._meta | default({}, true)).get('errors', []) | default([], true) | length == 0
+              - (plan_data._meta | default({}, true)).get('errors', []) | default([], true) | length == 0
+              - (step_data._meta | default({}, true)).get('errors', []) | default([], true) | length == 0
+              - (step_data._meta | default({}, true)).get('total', step_data.list | length) | default(step_data.list | length, true) | int == step_data.list | length
+              - not ((step_data._meta | default({}, true)).get('links', {}) | default({}, true)).get('next')
+
+        - name: Display all recovery step statuses in AAP console
+          ansible.builtin.debug:
+            msg: >-
+              {{ item.step_number }}. {{ item.title }} : {{ item.status }}
+              {{ 'Progress: ' ~ item.progress ~ '%' if item.progress is defined else '' }}
+              {{ 'Warnings: ' ~ (item.warnings | join('; ')) if item.warnings | default([], true) | length > 0 else '' }}
+              {{ 'Errors: ' ~ (item.errors | join('; ')) if item.errors | default([], true) | length > 0 else '' }}
+          loop: "{{ step_data.list }}"
+          loop_control:
+            label: "{{ item.step_number }}"
 
         - name: Calculate total recovery duration in seconds
           ansible.builtin.set_fact:
@@ -352,12 +319,6 @@
               If submission was attempted, inspect SRM before any retry.
 
       always:
-        - name: Remove temporary monitoring task file
-          ansible.builtin.file:
-            path: "{{ recovery_poll_file.path }}"
-            state: absent
-          when: recovery_poll_file.path is defined
-
         - name: Logout SRM session
           ansible.builtin.uri:
             url: "{{ srm_api_url }}/session"
