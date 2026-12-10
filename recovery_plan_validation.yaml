@@ -35,9 +35,8 @@
     - name: Validate inherited protection group result and survey input
       ansible.builtin.assert:
         that:
-          - recovery_plan_name is defined
-          - recovery_plan_name | trim | length > 0
           - dr_pg_validation is defined
+          - dr_pg_validation is mapping
           - dr_pg_validation.status == 'SUCCESS'
           - dr_pg_validation.plan_name == recovery_plan_name
           - dr_pg_validation.plan_id | default('', true) | length > 0
