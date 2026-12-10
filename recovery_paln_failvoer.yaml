@@ -198,7 +198,119 @@
 
         - name: Display recovery monitoring information
           ansible.builtin.debug:
-            msg: "Monitoring {{ selected_plan_name }} every {{ poll_seconds }} seconds. Final recovery steps will be printed when the task finishes."
+            msg: "Monitoring {{ selected_plan_name }} every {{ poll_seconds }} seconds; progress is printed at checkpoints and completion."
+
+        - name: Set overall polling deadline
+          ansible.builtin.set_fact:
+            recovery_poll_deadline: "{{ (now(utc=true).strftime('%s') | int) + ((max_polls | int) * (poll_seconds | int)) }}"
+
+        - name: Poll recovery task to 25% or terminal status
+          ansible.builtin.uri:
+            url: "{{ srm_api_url }}/tasks/{{ recovery_task_id }}"
+            headers: *session_header
+            status_code: 200
+          register: task_response
+          until: >-
+            task_response.status | default(0) == 200 and
+            ((task_response.content | from_json).status in ['SUCCESS', 'ERROR', 'CANCELLED'] or
+             (task_response.content | from_json).progress | default(-1, true) | int >= 25 or
+             (now(utc=true).strftime('%s') | int) >= (recovery_poll_deadline | int))
+          retries: "{{ max_polls | int }}"
+          delay: "{{ poll_seconds | int }}"
+          no_log: true
+
+        - name: Display overall recovery progress at 25% checkpoint
+          ansible.builtin.debug:
+            msg: "Recovery plan: {{ selected_plan_name }} | Overall task progress: {{ (task_response.content | from_json).progress | default('N/A') }}% | Task status: {{ (task_response.content | from_json).status }}"
+
+        - name: Check monitoring deadline after 25% checkpoint
+          ansible.builtin.assert:
+            that:
+              - >-
+                (task_response.content | from_json).status in ['SUCCESS', 'ERROR', 'CANCELLED'] or
+                (now(utc=true).strftime('%s') | int) < (recovery_poll_deadline | int)
+            fail_msg: Monitoring deadline reached. Recovery may still be running; inspect SRM before any retry.
+
+        - name: Poll recovery task to 50% or terminal status
+          ansible.builtin.uri:
+            url: "{{ srm_api_url }}/tasks/{{ recovery_task_id }}"
+            headers: *session_header
+            status_code: 200
+          register: task_response
+          until: >-
+            task_response.status | default(0) == 200 and
+            ((task_response.content | from_json).status in ['SUCCESS', 'ERROR', 'CANCELLED'] or
+             (task_response.content | from_json).progress | default(-1, true) | int >= 50 or
+             (now(utc=true).strftime('%s') | int) >= (recovery_poll_deadline | int))
+          retries: "{{ max_polls | int }}"
+          delay: "{{ poll_seconds | int }}"
+          no_log: true
+
+        - name: Display overall recovery progress at 50% checkpoint
+          ansible.builtin.debug:
+            msg: "Recovery plan: {{ selected_plan_name }} | Overall task progress: {{ (task_response.content | from_json).progress | default('N/A') }}% | Task status: {{ (task_response.content | from_json).status }}"
+
+        - name: Check monitoring deadline after 50% checkpoint
+          ansible.builtin.assert:
+            that:
+              - >-
+                (task_response.content | from_json).status in ['SUCCESS', 'ERROR', 'CANCELLED'] or
+                (now(utc=true).strftime('%s') | int) < (recovery_poll_deadline | int)
+            fail_msg: Monitoring deadline reached. Recovery may still be running; inspect SRM before any retry.
+
+        - name: Poll recovery task to 75% or terminal status
+          ansible.builtin.uri:
+            url: "{{ srm_api_url }}/tasks/{{ recovery_task_id }}"
+            headers: *session_header
+            status_code: 200
+          register: task_response
+          until: >-
+            task_response.status | default(0) == 200 and
+            ((task_response.content | from_json).status in ['SUCCESS', 'ERROR', 'CANCELLED'] or
+             (task_response.content | from_json).progress | default(-1, true) | int >= 75 or
+             (now(utc=true).strftime('%s') | int) >= (recovery_poll_deadline | int))
+          retries: "{{ max_polls | int }}"
+          delay: "{{ poll_seconds | int }}"
+          no_log: true
+
+        - name: Display overall recovery progress at 75% checkpoint
+          ansible.builtin.debug:
+            msg: "Recovery plan: {{ selected_plan_name }} | Overall task progress: {{ (task_response.content | from_json).progress | default('N/A') }}% | Task status: {{ (task_response.content | from_json).status }}"
+
+        - name: Check monitoring deadline after 75% checkpoint
+          ansible.builtin.assert:
+            that:
+              - >-
+                (task_response.content | from_json).status in ['SUCCESS', 'ERROR', 'CANCELLED'] or
+                (now(utc=true).strftime('%s') | int) < (recovery_poll_deadline | int)
+            fail_msg: Monitoring deadline reached. Recovery may still be running; inspect SRM before any retry.
+
+        - name: Poll recovery task to 90% or terminal status
+          ansible.builtin.uri:
+            url: "{{ srm_api_url }}/tasks/{{ recovery_task_id }}"
+            headers: *session_header
+            status_code: 200
+          register: task_response
+          until: >-
+            task_response.status | default(0) == 200 and
+            ((task_response.content | from_json).status in ['SUCCESS', 'ERROR', 'CANCELLED'] or
+             (task_response.content | from_json).progress | default(-1, true) | int >= 90 or
+             (now(utc=true).strftime('%s') | int) >= (recovery_poll_deadline | int))
+          retries: "{{ max_polls | int }}"
+          delay: "{{ poll_seconds | int }}"
+          no_log: true
+
+        - name: Display overall recovery progress at 90% checkpoint
+          ansible.builtin.debug:
+            msg: "Recovery plan: {{ selected_plan_name }} | Overall task progress: {{ (task_response.content | from_json).progress | default('N/A') }}% | Task status: {{ (task_response.content | from_json).status }}"
+
+        - name: Check monitoring deadline after 90% checkpoint
+          ansible.builtin.assert:
+            that:
+              - >-
+                (task_response.content | from_json).status in ['SUCCESS', 'ERROR', 'CANCELLED'] or
+                (now(utc=true).strftime('%s') | int) < (recovery_poll_deadline | int)
+            fail_msg: Monitoring deadline reached. Recovery may still be running; inspect SRM before any retry.
 
         - name: Poll recovery task until a terminal status is returned
           ansible.builtin.uri:
@@ -208,10 +320,17 @@
           register: task_response
           until: >-
             task_response.status | default(0) == 200 and
-            (task_response.content | from_json).status in ['SUCCESS', 'ERROR', 'CANCELLED']
+            ((task_response.content | from_json).status in ['SUCCESS', 'ERROR', 'CANCELLED'] or
+             (now(utc=true).strftime('%s') | int) >= (recovery_poll_deadline | int))
           retries: "{{ max_polls | int }}"
           delay: "{{ poll_seconds | int }}"
           no_log: true
+
+        - name: Require terminal task status
+          ansible.builtin.assert:
+            that:
+              - (task_response.content | from_json).status in ['SUCCESS', 'ERROR', 'CANCELLED']
+            fail_msg: Monitoring deadline reached. Recovery may still be running; inspect SRM before any retry.
 
         - name: Store final recovery task response
           ansible.builtin.set_fact:
@@ -220,7 +339,7 @@
 
         - name: Display terminal recovery task status
           ansible.builtin.debug:
-            msg: "Recovery task {{ recovery_task_id }}: {{ task_data.status }}"
+            msg: "Recovery task {{ recovery_task_id }}: {{ task_data.status }} | Overall task progress: {{ task_data.progress | default('N/A') }}%"
 
         - name: Retrieve final recovery plan status
           ansible.builtin.uri:
@@ -270,6 +389,7 @@
               {{ 'Progress: ' ~ item.progress ~ '%' if item.progress is defined else '' }}
               {{ 'Warnings: ' ~ (item.warnings | join('; ')) if item.warnings | default([], true) | length > 0 else '' }}
               {{ 'Errors: ' ~ (item.errors | join('; ')) if item.errors | default([], true) | length > 0 else '' }}
+          register: recovery_step_console
           loop: "{{ step_data.list }}"
           loop_control:
             label: "{{ item.step_number }}"
@@ -342,3 +462,7 @@
             duration_seconds: "{{ duration_seconds }}"
             duration_source: "{{ duration_source }}"
             step_statuses: "{{ step_data.list | map(attribute='status') | list }}"
+            overall_progress: "{{ plan_data.progress | default(none) }}"
+            task_progress: "{{ task_data.progress | default(none) }}"
+            recovery_steps: "{{ step_data.list }}"
+            step_messages: "{{ recovery_step_console.results | map(attribute='msg') | list }}"
