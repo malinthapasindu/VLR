@@ -51,7 +51,6 @@
           - dr_plan_validation.plan_id | default('', true) | length > 0
           - dr_plan_validation.pairing_id | default('', true) | length > 0
           - dr_plan_validation.group_ids | default([], true) | length > 0
-          - dr_execution_enabled | default(false) | bool
         fail_msg: Run only after successful workflow validation and approval; enable execution in the restricted job template.
 
     - name: Use inherited recovery plan name
