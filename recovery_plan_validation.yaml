@@ -114,16 +114,6 @@
           ansible.builtin.set_fact:
             rp_issues: "{{ rp_issues_response.content | from_json }}"
 
-        - name: Display Recovery Plan Information
-          ansible.builtin.debug:
-           msg:
-            - "Recovery Plan Name: {{ rp_data.name }}"
-            - "Recovery Plan ID: {{ rp_data.id }}"
-            - "Pairing ID: {{ dr_pg_validation.pairing_id }}"
-            - "Protected Site: {{ rp_data.protected_site_name }}"
-            - "Recovery Site: {{ rp_data.recovery_site_name }}"
-            - "Recovery Plan Status: {{ rp_data.status }}"
-            - "Is Running: {{ rp_data.is_running }}"
 
         - name: Validate no recovery plan issues
           ansible.builtin.assert:
