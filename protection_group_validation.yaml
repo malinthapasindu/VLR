@@ -47,7 +47,7 @@
           ansible.builtin.uri:
             url: "{{ srm_api_url }}/session"
             method: POST
-            url_username: "{{ vcen_username }}"
+            url_username: "{{ vcenter_username }}"
             url_password: "{{ vlr_password }}"
             force_basic_auth: true
             status_code: 200
