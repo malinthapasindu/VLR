@@ -30,7 +30,7 @@
           - vlr_password | length > 0
           - vlr_config_port is defined
           - vlr_config_port | int > 0
-          - vlr_config_port | int <== 65535
+          - vlr_config_port | int <= 65535
           - validate_certs is defined
         fail_msg: Attach the VMware VLR Credential to the AAP Job Template.
       no_log: false
