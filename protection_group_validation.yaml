@@ -34,7 +34,23 @@
         fail_msg: Attach the VMware VLR Credential to the AAP Job Template.
       no_log: true
 
-    - name: Validate protection groups
+   - name: Validate inherited DR workflow context
+      ansible.builtin.assert:
+        that:
+          - dr_workflow_context is defined
+          - dr_workflow_context is mapping
+          - dr_workflow_context.plan_name | default('', true) | length > 0
+        fail_msg: Run DR Workflow Validation before Protection Group Validation.
+
+   - name: Define recovery plan name from workflow context
+      ansible.builtin.set_fact:
+        recovery_plan_name: "{{ dr_workflow_context.plan_name }}"
+
+   - name: Display inherited recovery plan name
+      ansible.builtin.debug:
+        msg: "Recovery Plan: {{ recovery_plan_name }}"
+
+   - name: Validate protection groups
       block:
         - name: Login to SRM
           ansible.builtin.uri:
