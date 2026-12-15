@@ -1,12 +1,13 @@
 ---
-- name: Validate protection group from initialized workflow context
+- name: Validate protection groups for selected recovery plan
   hosts: localhost
   connection: local
   gather_facts: false
 
   vars:
     srm_api_url: "https://{{ vlr_host }}:{{ vlr_config_port }}/api/rest/srm/v2"
-    plan_url: "{{ srm_api_url }}/pairings/{{ dr_workflow_context.pairing_id }}/recovery-management/plans/{{ dr_workflow_context.plan_id }}"
+    remote_pairs: []
+    plan_matches: []
 
   module_defaults:
     ansible.builtin.uri:
@@ -33,34 +34,7 @@
         fail_msg: Attach the VMware VLR Credential to the AAP Job Template.
       no_log: true
 
-    - name: Validate inherited workflow context
-      ansible.builtin.assert:
-        that:
-          - dr_workflow_context is defined
-          - dr_workflow_context is mapping
-          - dr_workflow_context.plan_name | default('', true) | length > 0
-          - dr_workflow_context.plan_id | default('', true) | length > 0
-          - dr_workflow_context.pairing_id | default('', true) | length > 0
-          - dr_workflow_context.group_ids is defined
-          - dr_workflow_context.group_ids is sequence
-          - dr_workflow_context.group_ids is not string
-          - dr_workflow_context.group_ids is not mapping
-          - dr_workflow_context.group_ids | length > 0
-          - dr_workflow_context.group_ids | unique | length == dr_workflow_context.group_ids | length
-        fail_msg: Run successful DR Workflow Validation before this job.
-
-    - name: Define recovery plan name from workflow context
-      ansible.builtin.set_fact:
-        selected_plan_name: "{{ dr_workflow_context.plan_name }}"
-
-    - name: Display inherited plan information
-      ansible.builtin.debug:
-        msg:
-          - "Recovery Plan: {{ selected_plan_name }}"
-          - "Plan ID: {{ dr_workflow_context.plan_id }}"
-          - "Pairing ID: {{ dr_workflow_context.pairing_id }}"
-
-    - name: Validate current SRM state
+    - name: Validate protection groups
       block:
         - name: Login to SRM
           ansible.builtin.uri:
@@ -73,48 +47,103 @@
           register: login
           no_log: true
 
-        - name: Validate session token
-          ansible.builtin.assert:
-            that:
-              - login.json.session_id | default('', true) | length > 0
+        - name: Discover pairings
+          ansible.builtin.uri:
+            url: "{{ srm_api_url }}/pairings?limit=1000"
+            headers: &session_header
+              x-dr-session: "{{ login.json.session_id }}"
+            status_code: 200
+          register: pairs
           no_log: true
 
-        - name: Authenticate to selected remote site
+        # Remote authentication may be required before metadata is complete.
+        - name: Identify remote pairings
+          ansible.builtin.set_fact:
+            remote_pairs: "{{ remote_pairs + [item.pairing_id] }}"
+          loop: "{{ pairs.json.list }}"
+          when: >-
+            ((item.remote_vc_server | default({}, true)).get('id', '') | default('', true) | length > 0
+            and (item.remote_vc_server | default({}, true)).get('id') != (item.local_vc_server | default({}, true)).get('id'))
+            or ((item.remote_srm_server | default({}, true)).get('id', '') | default('', true) | length > 0
+            and (item.remote_srm_server | default({}, true)).get('id') != (item.local_srm_server | default({}, true)).get('id'))
+          no_log: true
+
+        - name: Require discovered remote pairing IDs
+          ansible.builtin.assert:
+            that:
+              - remote_pairs | length > 0
+              - pairs.json.list | length < 1000
+            fail_msg: No identifiable remote pairing or pairing response is incomplete.
+
+        - name: Authenticate to remote sites
           ansible.builtin.uri:
-            url: "{{ srm_api_url }}/pairings/{{ dr_workflow_context.pairing_id }}/remote-session"
+            url: "{{ srm_api_url }}/pairings/{{ item }}/remote-session"
             method: POST
             headers:
               x-dr-session: "{{ login.json.session_id }}"
               Authorization: "Basic {{ (vcenter_username ~ ':' ~ vlr_password) | b64encode }}"
             status_code: 204
-          no_log: false
-
-        - name: Get selected recovery plan
-          ansible.builtin.uri:
-            url: "{{ plan_url }}"
-            headers: &session_header
-              x-dr-session: "{{ login.json.session_id }}"
-            status_code: 200
-          register: rp_response
+          loop: "{{ remote_pairs }}"
           no_log: true
 
-        - name: Parse recovery plan response
-          ansible.builtin.set_fact:
-            rp_data: "{{ rp_response.content | from_json }}"
+        - name: Refresh authenticated pairings
+          ansible.builtin.uri:
+            url: "{{ srm_api_url }}/pairings?limit=1000"
+            headers: *session_header
+          register: pairs
+          no_log: true
 
-        - name: Validate selected plan identity
+        - name: Validate pairing response after remote login
           ansible.builtin.assert:
             that:
-              - rp_data.id == dr_workflow_context.plan_id
-              - rp_data.name == selected_plan_name
-              - (rp_data._meta | default({}, true)).get('errors', []) | default([], true) | length == 0
-            fail_msg: Recovery plan identity changed or API response is incomplete.
+              - (pairs.json._meta | default({}, true)).get('errors', []) | default([], true) | length == 0
+              - (pairs.json._meta | default({}, true)).get('total', pairs.json.list | length) | default(pairs.json.list | length, true) | int <= pairs.json.list | length
+              - pairs.json.list | length < 1000
+            fail_msg: Pairing discovery remains incomplete after remote authentication.
+
+        - name: Retrieve recovery plans from remote pairings
+          ansible.builtin.uri:
+            url: "{{ srm_api_url }}/pairings/{{ item.pairing_id }}/recovery-management/plans?limit=1000"
+            headers: *session_header
+          loop: "{{ pairs.json.list }}"
+          when: item.pairing_id in remote_pairs
+          register: plans
+          no_log: true
+
+        - name: Validate complete recovery plan responses
+          ansible.builtin.assert:
+            that:
+              - item.json.list is defined
+              - (item.json._meta | default({}, true)).get('errors', []) | default([], true) | length == 0
+              - (item.json._meta | default({}, true)).get('total', item.json.list | length) | default(item.json.list | length, true) | int <= item.json.list | length
+              - item.json.list | length < 1000
+          loop: "{{ plans.results | rejectattr('skipped', 'defined') | list }}"
+          no_log: true
+
+        - name: Find recovery plan by survey name
+          ansible.builtin.set_fact:
+            plan_matches: "{{ plan_matches + [{'pairing': item.0.item, 'plan': item.1}] }}"
+          loop: "{{ plans.results | rejectattr('skipped', 'defined') | list | subelements('json.list') }}"
+          when: item.1.name == recovery_plan_name
+          no_log: true
+
+        - name: Validate unique recovery plan
+          ansible.builtin.assert:
+            that:
+              - plan_matches | length == 1
+            fail_msg: "Expected exactly one recovery plan named {{ recovery_plan_name }}; found {{ plan_matches | length }}."
+
+        - name: Display selected recovery plan
+          ansible.builtin.debug:
+            msg:
+              - "Recovery Plan: {{ plan_matches[0].plan.name }}"
+              - "Protected Site: {{ plan_matches[0].plan.protected_site_name | default('Unknown', true) }}"
+              - "Recovery Site: {{ plan_matches[0].plan.recovery_site_name | default('Unknown', true) }}"
 
         - name: Get associated protection groups
           ansible.builtin.uri:
-            url: "{{ plan_url }}/protection-groups?limit=1000"
+            url: "{{ srm_api_url }}/pairings/{{ plan_matches[0].pairing.pairing_id }}/recovery-management/plans/{{ plan_matches[0].plan.id }}/protection-groups?limit=1000"
             headers: *session_header
-            status_code: 200
           register: pg_response
           no_log: true
 
@@ -126,22 +155,11 @@
           ansible.builtin.assert:
             that:
               - pg_data is mapping
-              - pg_data.list is defined
-              - pg_data.list is sequence
-              - pg_data.list is not string
-              - pg_data.list is not mapping
-              - pg_data.list | length > 0
+              - pg_data.list | default([], true) | length > 0
               - (pg_data._meta | default({}, true)).get('errors', []) | default([], true) | length == 0
-              - (pg_data._meta | default({}, true)).get('total', pg_data.list | length) | default(pg_data.list | length, true) | int == pg_data.list | length
-              - not ((pg_data._meta | default({}, true)).get('links', {}) | default({}, true)).get('next')
+              - (pg_data._meta | default({}, true)).get('total', pg_data.list | length) | default(pg_data.list | length, true) | int <= pg_data.list | length
               - pg_data.list | length < 1000
             fail_msg: No protection groups found or response incomplete.
-
-        - name: Validate current protection group membership
-          ansible.builtin.assert:
-            that:
-              - (pg_data.list | map(attribute='id') | sort) == (dr_workflow_context.group_ids | sort)
-            fail_msg: Protection group membership changed. Restart workflow initialization.
 
         - name: Validate each protection group
           ansible.builtin.assert:
@@ -162,7 +180,7 @@
             method: DELETE
             headers: *session_header
             status_code: 204
-          when: ((login | default({})).get('json', {}) | default({}, true)).get('session_id', '') | default('', true) | length > 0
+          when: login.json.session_id | default('', true) | length > 0
           no_log: true
 
     - name: Export successful protection group validation
@@ -172,11 +190,11 @@
         data:
           dr_pg_validation:
             status: SUCCESS
-            plan_name: "{{ selected_plan_name }}"
-            plan_id: "{{ dr_workflow_context.plan_id }}"
-            pairing_id: "{{ dr_workflow_context.pairing_id }}"
+            plan_name: "{{ recovery_plan_name }}"
+            plan_id: "{{ plan_matches[0].plan.id }}"
+            pairing_id: "{{ plan_matches[0].pairing.pairing_id }}"
             group_ids: "{{ pg_data.list | map(attribute='id') | list }}"
 
     - name: Display final result
       ansible.builtin.debug:
-        msg: "Protection Group Validation SUCCESS - {{ selected_plan_name }}"
+        msg: "Protection Group Validation SUCCESS - {{ recovery_plan_name }}"
