@@ -33,7 +33,7 @@
           - vlr_config_port | int == 65535
           - validate_certs is defined
         fail_msg: Attach the VMware VLR Credential to the AAP Job Template.
-      no_log: true
+      no_log: false
 
     - name: Validate recovery plan survey input
       ansible.builtin.assert:
