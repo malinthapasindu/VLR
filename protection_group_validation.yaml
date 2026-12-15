@@ -87,7 +87,7 @@
               x-dr-session: "{{ login.json.session_id }}"
               Authorization: "Basic {{ (vcenter_username ~ ':' ~ vlr_password) | b64encode }}"
             status_code: 204
-          no_log: true
+          no_log: false
 
         - name: Get selected recovery plan
           ansible.builtin.uri:
